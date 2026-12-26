@@ -235,9 +235,12 @@ void raster_band(const DrawList& list,std::vector<std::uint8_t>& ram,Band& band,
         const auto& r=list.rectangles[index];
         unsigned phase=0;
         try {
-        if(r.texture>=list.textures.size())throw std::runtime_error("Invalid DrawList texture reference");
-        const auto& tex=list.textures[r.texture];unsigned cycle=r.state.other_hi>>20&3;
-        if(cycle!=0 && cycle!=2)throw std::runtime_error("Only observed 1-cycle/COPY is implemented");
+        const unsigned cycle=r.state.other_hi>>20&3;
+        if(cycle==1)throw std::runtime_error("Only observed 1-cycle/COPY/FILL is implemented");
+        // FILL rectangles own no texture; every other cycle samples one.
+        static const Texture no_texture;
+        if(cycle!=3 && r.texture>=list.textures.size())throw std::runtime_error("Invalid DrawList texture reference");
+        const auto& tex=cycle==3?no_texture:list.textures[r.texture];
         if(r.state.other_lo&0x30)throw std::runtime_error("Depth comparison/update needs new evidence");
         // SETTILESIZE is stored unvalidated; reversed limits have no observed
         // hardware meaning and would give address() an inverted clamp range.
@@ -246,6 +249,18 @@ void raster_band(const DrawList& list,std::vector<std::uint8_t>& ram,Band& band,
         const auto [x0,y0,x1,y1]=raster_bounds(r);
         if(y1>1024 || y0>1024)throw std::runtime_error("Raster height exceeds budget");
         phase=1;
+        const auto require_ram=[&](std::uint64_t a) {
+            if(a+2>ram.size())throw std::runtime_error("Framebuffer write outside RDRAM");
+        };
+        const auto store=[&](std::uint64_t a,std::uint16_t v) {
+            ram[a]=v>>8;ram[a+1]=v&255;
+            // Retain actual stores, including equal-value stores; alpha rejects
+            // produce no write. Native completion commits only these bytes.
+            if (!band.writes.empty() && std::uint64_t(band.writes.back().address)
+                +band.writes.back().length==a) band.writes.back().length+=2;
+            else band.writes.push_back({std::uint32_t(a),2});
+            ++band.pixels;
+        };
         for(int y=y0;y<y1;++y) {
             if (checkpoint && *checkpoint && (y-y0)%32==0) (*checkpoint)();
             if(x1<=x0)continue;
@@ -256,6 +271,15 @@ void raster_band(const DrawList& list,std::vector<std::uint8_t>& ram,Band& band,
             if(band.high!=UINT64_MAX) {
                 if(band.high<=row)continue;
                 bx1=int(std::min<std::uint64_t>(x1,(band.high-row+1)/2));
+            }
+            if(cycle==3) {
+                // Raw halfword by address parity (angrylion fbfill_16).
+                for(int x=bx0;x<bx1;++x) {
+                    const std::uint64_t a=row+std::uint64_t(x)*2;
+                    require_ram(a);
+                    store(a,std::uint16_t(a&2?r.state.fill:r.state.fill>>16));
+                }
+                continue;
             }
             for(int x=bx0;x<bx1;++x) {
             std::uint64_t a=row+std::uint64_t(x)*2;
@@ -274,7 +298,7 @@ void raster_band(const DrawList& list,std::vector<std::uint8_t>& ram,Band& band,
                     if(c.a<r.state.blend.a)continue;
                 }
             }
-            if(a+2>ram.size())throw std::runtime_error("Framebuffer write outside RDRAM");
+            require_ram(a);
             auto memory=rgba16((ram[a]<<8)|ram[a+1]);
             // Framebuffer reads zero-extend the five RGB bits; TMEM texture
             // fetches replicate them. These are distinct RDP paths.
@@ -283,13 +307,7 @@ void raster_band(const DrawList& list,std::vector<std::uint8_t>& ram,Band& band,
             // COPY writes the fetched palette alpha bit even when alpha compare
             // is disabled. One-cycle stores coverage; full hidden coverage is D-029.
             if(cycle==0)c.a=255;
-            auto v=encode_rgba16(c);ram[a]=v>>8;ram[a+1]=v&255;
-            // Retain actual stores, including equal-value stores; alpha rejects
-            // produce no write. Native completion commits only these bytes.
-            if (!band.writes.empty() && std::uint64_t(band.writes.back().address)
-                +band.writes.back().length==a) band.writes.back().length+=2;
-            else band.writes.push_back({std::uint32_t(a),2});
-            ++band.pixels;
+            store(a,encode_rgba16(c));
             }
         }
         } catch(...) {

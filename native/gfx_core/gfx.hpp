@@ -27,6 +27,7 @@ struct State {
     std::uint64_t combine = 0;
     std::uint32_t other_hi = 0, other_lo = 0;
     Color primitive{255,255,255,255}, environment{}, blend{}, fog{};
+    std::uint32_t fill = 0; // raw FILL word: high half at even pixel addresses, low half at odd
     Scissor scissor;
     bool operator==(const State&) const = default;
 };
@@ -55,7 +56,7 @@ struct Rectangle {
     int s = 0, t = 0; // signed 10.5 texture coordinates
     int dsdx = 1024, dtdy = 1024; // signed 5.10, COPY already divided by four
     bool flip = false;
-    unsigned texture = 0;
+    unsigned texture = 0; // unused by FILL cycle rectangles
     Image target;
     State state;
     std::uint32_t source_pc = 0;

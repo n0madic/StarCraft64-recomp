@@ -403,6 +403,95 @@ void feedback_dependency_fixtures() {
     rejects([&]{parse(0x400c);});
     rejects([&]{parse(0x4004);});
 }
+// The clear of the story scene shown after several campaign missions, in the
+// order the game submits it (guest 0x80063BCC, issue #7): FILL cycle, color
+// image, fill color and one rectangle with inclusive integer edges.
+void story_clear(std::vector<std::uint8_t>& ram,unsigned& a,unsigned width,unsigned height,unsigned target) {
+    command(ram,a,0xe200001c,0x0f0a4000);command(ram,a,0xe3001801,0xc0);
+    command(ram,a,0xed000000,(width*4<<12)|(height*4));
+    command(ram,a,0xe7000000,0);command(ram,a,0xe3000a01,0x300000);
+    command(ram,a,0xff100000|(width-1),target);command(ram,a,0xf7000000,0x00010001);
+    command(ram,a,0xf6000000|((width-1)<<14)|((height-1)<<2),0);
+}
+void fill_rectangle_fixtures() {
+    constexpr unsigned width=640,height=480,target=0x100000,size=width*height*2;
+    std::vector<std::uint8_t> ram(0x800000,0xa5);unsigned a=0x1000;
+    story_clear(ram,a,width,height,target);command(ram,a,0xdf000000,0);
+    const auto list=interpret_gbi(ram,0x1000);
+    require(list.rectangles.size()==1 && list.textures.empty(),"FILLRECT needs no texture");
+    const auto cleared=render_software(list);
+    require(cleared.written_pixels==width*height,"FILL covers its inclusive right and bottom edges");
+    require(cleared.writes.size()==1 && cleared.writes[0].address==target && cleared.writes[0].length==size,
+            "FILL reports exactly the stored range");
+    for(unsigned i=0;i<size;i+=2)
+        require(cleared.ram[target+i]==0 && cleared.ram[target+i+1]==1,"FILL stores the raw 16-bit color");
+    require(cleared.ram[target-1]==0xa5 && cleared.ram[target+size]==0xa5,"FILL leaves neighbours untouched");
+    require(size/2>=parallel_raster_min_pixels,"Full-screen fill takes the parallel path");
+    RasterPool pool(3);
+    const auto parallel=render_software(list,{},&pool);
+    require(parallel.ram==cleared.ram && parallel.written_pixels==cleared.written_pixels
+            && parallel.writes.size()==1 && parallel.writes[0].length==size,"Parallel fill matches serial fill");
+
+    // The scene then fades S2DEX backgrounds in over the clear, so the blender
+    // must read the filled pixels, not the pre-task framebuffer.
+    a-=8;command(ram,a,0xe3000a01,0);command(ram,a,0xfc119623,0xff2fffff);
+    command(ram,a,0xe200001c,0x00504240);command(ram,a,0xfa000000,0xffffff80);
+    command(ram,a,0x09000000,0x3100);command(ram,a,0xdf000000,0);
+    put(ram,0x3100,16);put(ram,0x3104,16);put(ram,0x3108,16);put(ram,0x310c,16);
+    put(ram,0x3110,0x5000);put(ram,0x3114,0xfff40002);put(ram,0x3118,0);
+    put(ram,0x311c,0x04000400);put(ram,0x3120,0);
+    for(unsigned i=0;i<32;++i)ram[0x5000+i]=0xff;
+    const auto faded=render_software(interpret_gbi(ram,0x1000));
+    require(faded.ram[target]==0x7b && faded.ram[target+1]==0xdf,"Fade blends over the filled color");
+    require(faded.ram[target+6]==0 && faded.ram[target+7]==1,"Fill remains outside the background");
+    // Without the return to 1-cycle mode the background would become a fill.
+    a=0x1000;story_clear(ram,a,width,height,target);
+    command(ram,a,0x09000000,0x3100);command(ram,a,0xdf000000,0);
+    std::string background_error;
+    try{render_software(interpret_gbi(ram,0x1000));}catch(const std::exception& e){background_error=e.what();}
+    require(background_error.find("S2DEX background in FILL cycle")!=std::string::npos,"BG_1CYC in FILL cycle must fail");
+
+    // Raw RDP: each halfword of the color goes to its own address parity, so a
+    // rectangle starting at an odd pixel starts with the low half.
+    std::vector<std::uint8_t> small(0x800000);
+    struct Fill {unsigned hi=3u<<20,lo=0,color=0x1234abcd,x0=1,y0=1,x1=2,y1=2,scissor=16;bool set=true;};
+    auto parse=[&](const Fill& f) {
+        std::vector<std::uint64_t> words;
+        auto op=[&](std::uint32_t hi,std::uint32_t lo){words.push_back((std::uint64_t(hi)<<32)|lo);};
+        op(0xed000000,(f.scissor<<12)|f.scissor);op(0xef000000|f.hi,f.lo);op(0xff100003,0x4000);
+        if(f.set)op(0xf7000000,f.color);
+        op(0xf6000000|(f.x1*4<<12)|(f.y1*4),(f.x0*4<<12)|(f.y0*4));
+        return interpret_rdp(small,words);
+    };
+    const auto halves=render_software(parse({}));
+    require(halves.written_pixels==4,"FILL subrectangle size");
+    for(unsigned row=1;row<=2;++row) {
+        const unsigned at=0x4000+row*8;
+        require(halves.ram[at+2]==0xab && halves.ram[at+3]==0xcd && halves.ram[at+4]==0x12 && halves.ram[at+5]==0x34,
+                "FILL color halves follow address parity");
+        require(!halves.ram[at] && !halves.ram[at+1] && !halves.ram[at+6] && !halves.ram[at+7],"FILL columns outside stay");
+    }
+    // Everything the game does not use keeps failing with its own message.
+    auto message=[&](const Fill& f) {
+        try{parse(f);}catch(const std::exception& e){return std::string(e.what());}
+        return std::string();
+    };
+    auto expect=[&](const Fill& f,const char* text){require(message(f).find(text)!=std::string::npos,text);};
+    expect({.hi=0},"FILLRECT outside FILL cycle");
+    expect({.hi=1u<<20},"FILLRECT outside FILL cycle");
+    expect({.hi=2u<<20},"FILLRECT outside FILL cycle");
+    expect({.lo=0x40},"FILL with image read or depth");
+    expect({.lo=0x10},"FILL with image read or depth");
+    expect({.lo=0x20},"FILL with image read or depth");
+    expect({.set=false},"FILLRECT without a fill color");
+    expect({.x1=4},"Unobserved FILL scissor clipping");
+    expect({.scissor=14},"Unobserved FILL scissor clipping");
+    std::vector<std::uint64_t> fractional={0xef30000000000000ULL,0xff10000300004000ULL,
+        0xf700000000010001ULL,0xf600900800000000ULL};
+    rejects([&]{interpret_rdp(small,fractional);});
+    fractional.back()=0xf600800800000000ULL;
+    require(interpret_rdp(small,fractional).rectangles.size()==1,"Integer FILL edges stay accepted");
+}
 // Parallel rasterization must be byte-identical to the serial command order,
 // including blends that read earlier stores and targets aliasing other targets.
 DrawList parallel_list(std::uint32_t seed) {
@@ -489,6 +578,6 @@ void parallel_raster_fixtures() {
 int main() {
     try {tmem_fixtures();negative_nibble_fixtures();image_address_fixtures();background_descriptor_fixtures();interpreter_checkpoint_fixtures();texture_key_fixtures();
          gbi_fixtures();addressing_fixtures();combiner_input_fixtures();copy_alpha_compare_fixtures();
-         load_tlut_fixtures();feedback_dependency_fixtures();parallel_raster_fixtures();std::cout<<"gfx_core fixtures passed\n";}
+         load_tlut_fixtures();feedback_dependency_fixtures();fill_rectangle_fixtures();parallel_raster_fixtures();std::cout<<"gfx_core fixtures passed\n";}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

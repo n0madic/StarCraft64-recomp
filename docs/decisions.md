@@ -2610,3 +2610,22 @@ player's save (`local/reports/pan-direct-4`) moved the camera from (-16,-16) by 
 pixels on each axis, tracking every 4-pixel finger step about four fields later and stopping on
 the target, with no Z+stick rows and no `ERROR` lines. The recipe bypasses OS touch delivery.
 Not verified: a phone, a person's pans, fast flings, other maps and modal states (D-066).
+
+## ADR-101 — FILL cycle rectangles for the campaign story scenes
+
+**Context:** The Stage 0 corpus had no `FILLRECT` or FILL cycle, so both were explicit failures.
+Issue #7 showed that the game does use them: the story scene after "Revolution", and after 12
+other table entries, clears the screen with them on every frame (research.md, campaign story
+scenes). The session stopped before the Results screen, which also writes the save.
+
+**Decision:** `SETFILLCOLOR` is part of `State`, and `FILLRECT` in FILL cycle is an ordinary
+`Rectangle` without a texture, kept in command order, so later blends read the cleared pixels and
+the D-019 feedback check sees its writes. The rasterizer stores the raw color halfword by address
+parity inside the existing band clipping, without combiner, blender, dither or alpha compare.
+Only the form the game builds is accepted: 16-bit target, integer edges, a rectangle inside an
+integer scissor, and a color set in the same task. Another cycle, fractional edges, right-edge
+scissor clipping and image read or depth modes (which hang the RDP) fail with their own message.
+
+**Consequences:** `gfx_core_fixtures` replays the game's command sequence, a fade over it, both
+color halves, serial/parallel equality and every rejected form. All 13 scenes play in the macOS
+port. No original frame of these scenes was compared (D-067).

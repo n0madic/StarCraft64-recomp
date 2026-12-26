@@ -24,8 +24,10 @@ packet lengths, memory reads, allocations and command counts are bounded.
 Implemented gameplay families: segmented MOVEWORD, DL/ENDDL, BG_COPY, BG_1CYC,
 OBJ_LOADTXTR TLUT descriptors, SETOTHERMODE_H/L, three-packet TEXRECT,
 SETCIMG/SETTIMG, SETTILE/SETTILESIZE, LOADTILE/LOADTLUT, scissor, primitive,
-blend/environment/fog colors, combiner and synchronization. Current draws use
-one-cycle/COPY, CI8/RGBA16 TLUT and I8. CI4, I4, IA4/8/16 and RGBA16/32 fetches
+blend/environment/fog colors, combiner and synchronization. Campaign story scenes
+add SETFILLCOLOR and FILLRECT in FILL cycle with integer edges inside the scissor
+(ADR-101); other FILLRECT forms fail. Current draws use
+one-cycle/COPY/FILL, CI8/RGBA16 TLUT and I8. CI4, I4, IA4/8/16 and RGBA16/32 fetches
 also have authored fixtures; that does not establish their use by the game.
 Unobserved LOADBLOCK, triangles, object matrices/sprites, BG flipping,
 nonzero imageYorig and other cycle families are explicit failures, not stubs.
@@ -52,7 +54,8 @@ bytes; RGBA8 payloads use component order R,G,B,A. C++ vectors own all data.
   addressing parameters. Backgrounds additionally own full CPU source colors.
   TMEM indices are physical texels; odd row,
   split RG/BA planes, addressing and filtering are separate sampling operations.
-- `State`: complete combiner/othermode, colors and quarter-pixel scissor.
+  A FILL cycle rectangle has no texture; its index is unused.
+- `State`: complete combiner/othermode, colors, raw fill color and quarter-pixel scissor.
 - `initial_ram`: independent canonical 8 MiB packet. Software rendering returns
   another owned RAM image, preserving CPU initialization and ordered target
   stores. COPY preserves palette alpha bits even when alpha compare is disabled.

@@ -129,7 +129,8 @@ The emitted RDP census contains texture rectangles, `LOADTILE`, `LOADTLUT`,
 sync commands. **No triangles, `FILLRECT`, `LOADBLOCK`, `TEXRECTFLIP`, 2-cycle
 or FILL cycle appeared in the accepted corpus.** Used cycles are 1-cycle and
 COPY. Implement observed scope first; a new used command must fail explicitly
-and expand the corpus before being supported. Palette loads include 256-entry
+and expand the corpus before being supported. (Campaign story scenes later
+turned out to use `FILLRECT` in FILL cycle, see "Campaign story scenes".) Palette loads include 256-entry
 RGBA16 TLUTs and single-entry updates. A palette payload can begin six bytes
 past its header: the captured title load uses source `0x2A6FC6`; do not require
 8-byte alignment. The 518-byte palette files have a six-byte header plus
@@ -1584,3 +1585,22 @@ consecutive fade ends differ by 1-3%.
 The original manual scan (regvault) has no text about the Encyclopedia, so these
 controls are measured, not documented. The input adapter maps buttons, swipes and
 link taps to these controller edges only (ADR-072, ADR-073).
+
+## Campaign story scenes and the FILL cycle (2026-12-26)
+
+| Finding / scope | Verification method | Status |
+|---|---|---|
+| After a won campaign mission the menu overlay (`0x80122058`) calls `0x80120D08`, which compares the finished mission index (`0x800D13F8`) with a 13-entry table at `0x800CFFC0` (value minus one: 6, 11, 16, 19, 21, 24, 28, 31, 39, 48, 58, 254, 93) and plays a picture/text story scene, `0x80121034`. Index 6 is Terran "Revolution"; its scene is the Norad II crash-landing on Antiga Prime | Generated C and ROM table; port run with an injected "won" state (below) | VERIFIED-SOURCE / VERIFIED-NATIVE |
+| The Results screen `0x8012CA48` runs after the story scene, and only it (not the scene) can reach `osEPiWriteIo` | Call order in `0x80122058`; static call-graph search from both functions | VERIFIED-SOURCE; indirect calls are not followed |
+| A failure in the scene is why the progress of that mission is not saved (issue #7) | Follows from the call order above; no Flash write was observed in the injected runs. Experiment: win "Revolution" and check that the save changes after Results | HYPOTHESIS |
+| Each story frame starts with a full-screen clear, `0x80063BCC`: PIPESYNC, SETOTHERMODE_H cycle FILL, SETCIMG, `SETFILLCOLOR 0x00010001`, `FILLRECT` (0,0)-(width-1,height-1). It is the only place in the generated code that builds `F7` or `F6` command words, and `0x80121034` is its only direct caller | Search of the generated C for the command constants and call sites | VERIFIED-SOURCE |
+| The other commands of the scene are already supported: TLUT load, combiner/primitive fade and `BG_1CYC` over the clear | All 13 table entries played in the port, 60-180 frames or more each, without a renderer error; frames inspected for five of them | VERIFIED-NATIVE |
+| The build before ADR-101 stops at the first frame of the scene with `Unsupported RDP operation at PC 0x2a5138 words f7000000 10001`, the text of issue #7 | Same injected run against the previous build | VERIFIED-NATIVE |
+| FILL stores the raw color halfword chosen by address parity (high half at even halfwords), includes the right/lower integer pixels, and hangs the RDP when image read or depth compare is enabled, or depth update with a per-pixel depth source (the port rejects any depth update). At the right scissor edge it also includes the edge pixel | angrylion `fbfill_16`, `render_spans_fill`, `rdp_fill_rect`, `edgewalker_for_prims` at the pinned commit | VERIFIED-SOURCE (reference emulator, not hardware) |
+
+The injected run used a private copy of the game module that sets the state "mission 6 won"
+once at the first menu entry (`0x800A5AB4` = 6, `0x800D13F8` = index); no such hook exists in
+the shipped module. The runs started `local/build/desktop/sc64_app` directly, without `run.py` and
+its receipt, on macOS arm64; `local/reports/issue7-live-1` keeps the engine logs, VI traces and three
+images, while the raw frames and the probe module were deleted. It is not a played campaign: a real
+win followed by a save was not exercised, and the Results screen after the scene was not inspected.

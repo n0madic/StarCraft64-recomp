@@ -15,6 +15,7 @@ public:
     std::array<unsigned,16> segments{};
     Image texture_image{},target{};
     State state;
+    bool fill_color_set=false;
     unsigned pc=0;
     ImageAddresses image_addresses;
     std::function<void()> checkpoint;
@@ -187,10 +188,29 @@ public:
             if(cycle==2)r.dsdx/=4;
             r.flip=op==0x25;r.texture=snapshot(index);emit(r);break;
         }
+        case 0x37:state.fill=lo;fill_color_set=true;break;
+        case 0x36:{
+            // Only full-screen FILL clears were observed (issue #7). FILL has
+            // no texture, combiner or blender; angrylion render_spans_fill
+            // crashes the pipeline on framebuffer or depth access.
+            if((state.other_hi>>20&3)!=3)fail("FILLRECT outside FILL cycle",hi,lo);
+            if(state.other_lo&0x70)fail("FILL with image read or depth crashes the RDP pipeline",hi,lo);
+            if(!fill_color_set)fail("FILLRECT without a fill color",hi,lo);
+            Rectangle r;r.x0=lo>>12&4095;r.y0=lo&4095;r.x1=hi>>12&4095;r.y1=hi&4095;
+            if((r.x0|r.y0|r.x1|r.y1)&3)fail("Unobserved fractional rectangle edges",hi,lo);
+            // FILL includes the lower/right integer pixels, like COPY.
+            r.x1+=4;r.y1+=4;
+            // The hardware also includes the pixel at the right scissor edge,
+            // where raster_bounds is exclusive. Reject instead of guessing.
+            const auto& s=state.scissor;
+            if(((s.x0|s.y0|s.x1|s.y1)&3) || r.x1>s.x1)fail("Unobserved FILL scissor clipping",hi,lo);
+            emit(r);break;
+        }
         default:fail("Unsupported RDP operation",hi,lo);
         }
     }
     void background(unsigned descriptor,bool copy) {
+        if(!copy && (state.other_hi>>20&3)==3)fail("S2DEX background in FILL cycle");
         bounds(descriptor,40);
         unsigned width=half(descriptor+2)/4,height=half(descriptor+10)/4;
         unsigned format=out.initial_ram[descriptor+22],size=out.initial_ram[descriptor+23];
