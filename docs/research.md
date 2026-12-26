@@ -1592,7 +1592,10 @@ link taps to these controller edges only (ADR-072, ADR-073).
 |---|---|---|
 | After a won campaign mission the menu overlay (`0x80122058`) calls `0x80120D08`, which compares the finished mission index (`0x800D13F8`) with a 13-entry table at `0x800CFFC0` (value minus one: 6, 11, 16, 19, 21, 24, 28, 31, 39, 48, 58, 254, 93) and plays a picture/text story scene, `0x80121034`. Index 6 is Terran "Revolution"; its scene is the Norad II crash-landing on Antiga Prime | Generated C and ROM table; port run with an injected "won" state (below) | VERIFIED-SOURCE / VERIFIED-NATIVE |
 | The Results screen `0x8012CA48` runs after the story scene, and only it (not the scene) can reach `osEPiWriteIo` | Call order in `0x80122058`; static call-graph search from both functions | VERIFIED-SOURCE; indirect calls are not followed |
-| A failure in the scene is why the progress of that mission is not saved (issue #7) | Follows from the call order above; no Flash write was observed in the injected runs. Experiment: win "Revolution" and check that the save changes after Results | HYPOTHESIS |
+| A failure in the scene is why the progress of that mission is not saved (issue #7) | Same forced win of "Revolution" from the same save in both builds (below): the build before ADR-101 stops at scene entry and its Flash file stays byte-identical; the current build finishes the scene, enters Results and writes the save | VERIFIED-NATIVE (forced win, not a played one) |
+| The mission outcome per player is the byte array `0x800B936C` (3 = victory, 2 = defeat), filled by `0x8008D768`; it turns bit `0x80` of the flags word `0x800A3440` into a victory of the local player. `0x8003DBB8` maps it for Results (`0x80112850` = 1 for a win) | Generated C; observed in the forced win | VERIFIED-SOURCE / VERIFIED-NATIVE |
+| Results `0x8012CA48` advances the episode's unlocked count (`0x800D13C4 + episode`) only after a win of the newest unlocked mission, then calls `0x8002F76C(3)`. A nonzero byte `0x800A3444` (set by `0x8006BB1C`) skips both the story scene and the progress | Generated C; count 7 -> 8 and mission index 6 -> 7 observed | VERIFIED-SOURCE / VERIFIED-NATIVE for the win path; the skip path was not run |
+| Progress is stored twice, at Flash offsets `0xC000` and `0x1C000`: a big-endian Adler-32 (initial value `0xCAFEBABE`) of the next `0xFC` bytes, then `0x34` bytes copied from `0x800D13C4`. The writer fills nothing else in its heap buffer, so the remaining bytes are leftovers and carry no progress | `0x8002F76C`, `0x8002F8A8`, `0x80098CF0`; checksum recomputed on three existing saves and on the new one | VERIFIED-SOURCE / VERIFIED-NATIVE |
 | Each story frame starts with a full-screen clear, `0x80063BCC`: PIPESYNC, SETOTHERMODE_H cycle FILL, SETCIMG, `SETFILLCOLOR 0x00010001`, `FILLRECT` (0,0)-(width-1,height-1). It is the only place in the generated code that builds `F7` or `F6` command words, and `0x80121034` is its only direct caller | Search of the generated C for the command constants and call sites | VERIFIED-SOURCE |
 | The other commands of the scene are already supported: TLUT load, combiner/primitive fade and `BG_1CYC` over the clear | All 13 table entries played in the port, 60-180 frames or more each, without a renderer error; frames inspected for five of them | VERIFIED-NATIVE |
 | The build before ADR-101 stops at the first frame of the scene with `Unsupported RDP operation at PC 0x2a5138 words f7000000 10001`, the text of issue #7 | Same injected run against the previous build | VERIFIED-NATIVE |
@@ -1602,5 +1605,16 @@ The injected run used a private copy of the game module that sets the state "mis
 once at the first menu entry (`0x800A5AB4` = 6, `0x800D13F8` = index); no such hook exists in
 the shipped module. The runs started `local/build/desktop/sc64_app` directly, without `run.py` and
 its receipt, on macOS arm64; `local/reports/issue7-live-1` keeps the engine logs, VI traces and three
-images, while the raw frames and the probe module were deleted. It is not a played campaign: a real
-win followed by a save was not exercised, and the Results screen after the scene was not inspected.
+images, while the raw frames and the probe module were deleted. Those runs did not reach a save.
+
+The save was checked separately, on macOS arm64. A copy of a private save was edited to 7 unlocked
+Terran rows (checksums recomputed), "5. Revolution" was started from the campaign menu, and a private
+module set only the flag bit `0x80` once inside the running mission; the victory dialog, scene, Results
+and Flash write are the game's own code. The scene ran to its natural end (about 39 s) and Results showed
+"Victory!". After a cold start with the unmodified module the campaign list has 8 selectable rows with
+"6. Norad II" open; after the same run of the old build it still has 7. Continuing from
+Results loads mission index 7 ("Norad II") through its briefing without an error. The Windows launcher
+build of commit `27d81db` under Wine, with a mingw build of the same private patch, writes the same
+progress data; no restart was run there, and Wine is not Windows.
+`local/reports/issue7-save-1` keeps the logs, probe traces, saves and one contact sheet. The mission was
+not won by playing it.
